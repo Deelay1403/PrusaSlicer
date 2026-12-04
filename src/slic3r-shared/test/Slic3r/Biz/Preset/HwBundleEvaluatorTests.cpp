@@ -176,4 +176,33 @@ TEST_CASE_METHOD(
             == Biz::Preset::PreferredMaterialTypes{"PLA", "PETG", "", "PLA", "ASA"}
         );
     }
+
+    SECTION("MatDB uuids and colors of MMU3 slots")
+    {
+        nlohmann::json printer = nlohmann::json::parse(read_json("printer_6.json"));
+        for (const char* key : {"0.0", "0.1", "0.2", "0.3", "0.4"}) {
+            printer["tools"][key]["material_package_instance"]["package"]["material"].erase("uuid");
+            printer["tools"][key]["material_package_instance"]["package"]["material"].erase(
+                "primary_color"
+            );
+        }
+        auto& slot_1 = printer["tools"]["0.1"]["material_package_instance"]["package"]["material"];
+        slot_1["uuid"]                        = "261ae7e7-20d9-5969-9ed5-dd82eea29bcf";
+        slot_1["primary_color"]["color_rgba"] = "#FF7041FF";
+        auto& slot_3 = printer["tools"]["0.3"]["material_package_instance"]["package"]["material"];
+        slot_3["primary_color"]["color_rgba"] = "#00ff00";
+        auto& slot_4 = printer["tools"]["0.4"]["material_package_instance"]["package"]["material"];
+        slot_4["primary_color"]["color_rgba"] = "red";
+
+        const Domain::Preset::HwPrinterConfig hw_config = evaluate(printer);
+        CHECK(
+            Biz::Preset::PrinterPresetSelector::connect_material_uuids(printer, hw_config)
+            == std::vector<std::string>{"", "261ae7e7-20d9-5969-9ed5-dd82eea29bcf", "", "", ""}
+        );
+        // The alpha is dropped and a value that is no color is left out
+        CHECK(
+            Biz::Preset::PrinterPresetSelector::connect_material_colors(printer, hw_config)
+            == std::vector<std::string>{"", "#FF7041", "", "#00ff00", ""}
+        );
+    }
 }

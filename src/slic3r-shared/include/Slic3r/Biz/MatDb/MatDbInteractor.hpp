@@ -48,6 +48,9 @@ public:
     ~MatDbInteractor() final;
 
     void init_client();
+    /// Opens the material database at @p path, for when it isn't at the location init_client()
+    /// looks in.
+    bool open_client(const std::string& path);
 
     const std::set<std::string>& types() const;
     void query(
@@ -82,6 +85,14 @@ public:
 
     std::optional<Domain::MatDb::Material> get_material_by_uuid(const std::string& uuid) const;
 
+    /**
+     * @brief Selects the best matching preset for the MatDB material @p uuid in the material slot
+     * and applies the material to it, its color included.
+     * @return False if the material is unknown, no preset matches it, or the user canceled the
+     * switch in the unsaved changes dialog.
+     */
+    bool select_material_by_uuid(size_t material_index, const std::string& uuid);
+
     void
     run_query_if_active(Domain::SelectionId project_id, Domain::SelectionId config_container_id);
 
@@ -101,6 +112,12 @@ public:
 private:
     const Domain::Preset::SelectedPreset& selected_preset() const;
     void run_query(Domain::SelectionId project_id);
+    PresetMatches resolve_presets(
+        Domain::SelectionId project_id,
+        const Domain::Preset::SelectedPreset& sp,
+        size_t material_index,
+        const Domain::MatDb::Material& mat
+    );
     bool is_favorite(const Domain::MatDb::Material& mat) const;
 
 private:

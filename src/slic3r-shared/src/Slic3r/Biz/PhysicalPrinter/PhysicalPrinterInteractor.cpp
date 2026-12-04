@@ -1,6 +1,8 @@
 #include "Slic3r/Biz/PhysicalPrinter/PhysicalPrinterInteractor.hpp"
 
+#include "Slic3r/Biz/MatDb/MatDbInteractor.hpp"
 #include "Slic3r/Biz/Preset/PresetInteractor.hpp"
+#include "Slic3r/Biz/ProjectInteractor.hpp"
 #include "Slic3r/Biz/Preset/PresetSelectionCheck.hpp"
 #include "Slic3r/Biz/ProjectScoped.hpp"
 #include "Slic3r/Biz/UserAccount/UserAccountInteractor.hpp"
@@ -65,6 +67,7 @@ PhysicalPrinterInteractor::PhysicalPrinterInteractor(
     UserAccount::UserAccountInteractor& user_account_interactor
 ) :
     m_workbench(workbench),
+    m_project_interactor(project_interactor),
     m_project_contexts(std::make_unique<ProjectContexts>(project_interactor)),
     m_dispatcher(dispatcher),
     m_preset_interactor(preset_interactor),
@@ -150,8 +153,11 @@ bool PhysicalPrinterInteractor::apply_selection(const std::string& uuid, bool ap
 
     // Hw config can be missing for Connect printers with incomplete data
     if (apply_hw_config && physical_printer.hw_config.has_value()) {
-        const Preset::PreferredMaterialTypes material_types =
-            connect_material_types(physical_printer);
+        const std::optional<nlohmann::json> printer_json = connect_printer_json(physical_printer);
+        const Preset::PreferredMaterialTypes material_types = printer_json.has_value() ?
+            Preset::PrinterPresetSelector::
+                connect_material_types(*printer_json, *physical_printer.hw_config) :
+            Preset::PreferredMaterialTypes{};
         if (physical_printer.is_runtime) {
             m_preset_interactor.select_printer_config(
                 physical_printer.hw_config->id,
@@ -173,6 +179,9 @@ bool PhysicalPrinterInteractor::apply_selection(const std::string& uuid, bool ap
             return false;
         }
 
+        if (printer_json.has_value()) {
+            select_connect_materials(*printer_json, *physical_printer.hw_config);
+        }
         m_printer_preset_selector.warn_material_mismatches(material_types);
     }
 
@@ -190,27 +199,61 @@ bool PhysicalPrinterInteractor::apply_selection(const std::string& uuid, bool ap
     return true;
 }
 
-Preset::PreferredMaterialTypes
-PhysicalPrinterInteractor::connect_material_types(const PhysicalPrinterConfig& printer) const
+std::optional<nlohmann::json>
+PhysicalPrinterInteractor::connect_printer_json(const PhysicalPrinterConfig& printer) const
 {
     const auto* upload = std::get_if<ConnectUpload>(&printer.payload);
-    if (upload == nullptr || !printer.hw_config.has_value()) {
-        return {};
+    if (upload == nullptr) {
+        return std::nullopt;
     }
     const ConnectPrinter::ConnectPrinter* connect_printer =
         m_connect_printer_service.find(upload->printer_uuid);
     if (connect_printer == nullptr) {
-        return {};
+        return std::nullopt;
     }
     try {
-        return Preset::PrinterPresetSelector::connect_material_types(
-            nlohmann::json::parse(connect_printer->json),
-            *printer.hw_config
-        );
+        return nlohmann::json::parse(connect_printer->json);
     } catch (const nlohmann::json::exception& e) {
         SPDLOG_ERROR("Failed to parse Connect printer json: {}", e.what());
     }
-    return {};
+    return std::nullopt;
+}
+
+Preset::PreferredMaterialTypes
+PhysicalPrinterInteractor::connect_material_types(const PhysicalPrinterConfig& printer) const
+{
+    const std::optional<nlohmann::json> printer_json = connect_printer_json(printer);
+    if (!printer_json.has_value() || !printer.hw_config.has_value()) {
+        return {};
+    }
+    return Preset::PrinterPresetSelector::connect_material_types(*printer_json, *printer.hw_config);
+}
+
+void PhysicalPrinterInteractor::select_connect_materials(
+    const nlohmann::json& printer_json,
+    const Domain::Preset::HwPrinterConfig& hw_config
+)
+{
+    const std::vector<std::string> uuids =
+        Preset::PrinterPresetSelector::connect_material_uuids(printer_json, hw_config);
+    std::vector<std::string> colors =
+        Preset::PrinterPresetSelector::connect_material_colors(printer_json, hw_config);
+    for (size_t slot_idx = 0; slot_idx < uuids.size() && slot_idx < colors.size(); ++slot_idx) {
+        // A MatDB material brings its own color
+        if (!uuids[slot_idx].empty()
+            && m_project_interactor.matdb_interactor()
+                   .select_material_by_uuid(slot_idx, uuids[slot_idx]))
+        {
+            colors[slot_idx].clear();
+        }
+    }
+    if (std::ranges::any_of(colors, [](const std::string& color) { return !color.empty(); })) {
+        m_project_interactor.project_settings_interactor().set_colors_from_connect(
+            m_project_interactor.selected_project_id(),
+            m_project_interactor.selected_config_container_id(),
+            std::move(colors)
+        );
+    }
 }
 
 void PhysicalPrinterInteractor::clear_selection()

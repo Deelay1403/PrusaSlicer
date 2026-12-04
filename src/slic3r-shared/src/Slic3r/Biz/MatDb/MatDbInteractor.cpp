@@ -60,10 +60,15 @@ void MatDbInteractor::init_client()
     namespace fs = boost::filesystem;
     for (const auto& parent_dir : {data_dir(), resources_dir()}) {
         auto p = fs::path{parent_dir} / "matdb" / "matdb.zip";
-        if (m_client.open(p.string())) {
+        if (open_client(p.string())) {
             break;
         }
     }
+}
+
+bool MatDbInteractor::open_client(const std::string& path)
+{
+    return m_client.open(path);
 }
 
 const std::set<std::string>& MatDbInteractor::types() const
@@ -133,6 +138,27 @@ std::optional<Domain::MatDb::Material> MatDbInteractor::get_material_by_uuid(
     return m_client.get_by_uuid(uuid);
 }
 
+bool MatDbInteractor::select_material_by_uuid(size_t material_index, const std::string& uuid)
+{
+    const std::optional<Domain::MatDb::Material> mat = m_client.get_by_uuid(uuid);
+    if (!mat.has_value()) {
+        return false;
+    }
+    const Domain::SelectionId project_id = m_project_interactor.selected_project_id();
+    const Domain::ConfigContainer* cc =
+        m_workbench.project(project_id)
+            .find_config_container(m_project_interactor.selected_config_container_id());
+    if (cc == nullptr || material_index >= cc->selected_preset().materials.size()) {
+        return false;
+    }
+    const PresetMatches matches =
+        resolve_presets(project_id, cc->selected_preset(), material_index, *mat);
+    if (matches.empty()) {
+        return false;
+    }
+    return select_material_preset(material_index, *mat, matches.front().preset_id);
+}
+
 const Domain::Preset::SelectedPreset& MatDbInteractor::selected_preset() const
 {
     auto cc_id = m_projects->selected().selected_config_container_id;
@@ -200,6 +226,53 @@ bool MatDbInteractor::is_favorite(const Domain::MatDb::Material& mat) const
     return m_project_interactor.connect_favorite_material_service().is_favorite(mat.uuid);
 }
 
+PresetMatches MatDbInteractor::resolve_presets(
+    Domain::SelectionId project_id,
+    const Domain::Preset::SelectedPreset& sp,
+    size_t material_index,
+    const Domain::MatDb::Material& mat
+)
+{
+    auto mpv = m_preset_interactor.get_material_presets_view(
+        project_id,
+        sp.hw_config.id,
+        sp.printer.id,
+        sp.print.id,
+        material_index
+    );
+    MATDB_PRESET_MATCH_LOG("=================================================");
+    MATDB_PRESET_MATCH_LOG("Resolve presets for MatDB Item {}", mat.slug);
+    PresetMatches ret;
+    for (const auto& [preset, mr] : mpv.match_rules()) {
+        if (auto rank = mr.match(mat); rank > 0) {
+            MATDB_PRESET_MATCH_LOG(
+                "Match ranked {} with {} ({}:{}:{})",
+                rank,
+                preset.short_name(),
+                preset.last_node_location.file,
+                preset.last_node_location.line,
+                preset.last_node_location.column
+            );
+            MATDB_PRESET_MATCH_LOG("Rule: {}", to_string(mr));
+            ret.emplace_back(
+                preset.id,
+                std::string{preset.short_name()},
+                rank,
+                Domain::Preset::get_feature<bool>(preset.features, "generic").value_or(false)
+            );
+        }
+    }
+    MATDB_PRESET_MATCH_LOG("----Sorted results-------------------------------");
+    std::ranges::stable_sort(ret, std::ranges::greater(), [](const auto& v) { return v.rank; });
+#if MATDB_PRESET_MATCH_DEBUG
+    for (const auto& r : ret) {
+        MATDB_PRESET_MATCH_LOG("{}: {}", r.rank, r.preset_name);
+    }
+#endif
+    MATDB_PRESET_MATCH_LOG("=================================================");
+    return ret;
+}
+
 void MatDbInteractor::run_query(Domain::SelectionId project_id)
 {
     auto& project_query = m_projects->project(project_id).query_state;
@@ -235,54 +308,17 @@ void MatDbInteractor::run_query(Domain::SelectionId project_id)
         }
     }
     std::vector<MatDbItem> items;
-    auto resolve_preset =
-        [this, project_id, material_index](const Domain::MatDb::Material& mat) -> PresetMatches
-    {
-        const auto& sp = selected_preset();
-        auto mpv       = m_preset_interactor.get_material_presets_view(
-            project_id,
-            sp.hw_config.id,
-            sp.printer.id,
-            sp.print.id,
-            material_index
-        );
-        MATDB_PRESET_MATCH_LOG("=================================================");
-        MATDB_PRESET_MATCH_LOG("Resolve presets for MatDB Item {}", mat.slug);
-        PresetMatches ret;
-        for (const auto& [preset, mr] : mpv.match_rules()) {
-            if (auto rank = mr.match(mat); rank > 0) {
-                MATDB_PRESET_MATCH_LOG(
-                    "Match ranked {} with {} ({}:{}:{})",
-                    rank,
-                    preset.short_name(),
-                    preset.last_node_location.file,
-                    preset.last_node_location.line,
-                    preset.last_node_location.column
-                );
-                MATDB_PRESET_MATCH_LOG("Rule: {}", to_string(mr));
-                ret.emplace_back(
-                    preset.id,
-                    std::string{preset.short_name()},
-                    rank,
-                    Domain::Preset::get_feature<bool>(preset.features, "generic").value_or(false)
-                );
-            }
-        }
-        MATDB_PRESET_MATCH_LOG("----Sorted results-------------------------------");
-        std::ranges::stable_sort(ret, std::ranges::greater(), [](const auto& v) { return v.rank; });
-#if MATDB_PRESET_MATCH_DEBUG
-        for (const auto& r : ret) {
-            MATDB_PRESET_MATCH_LOG("{}: {}", r.rank, r.preset_name);
-        }
-#endif
-        MATDB_PRESET_MATCH_LOG("=================================================");
-        return ret;
-    };
     std::ranges::copy(
         result
             | std::views::transform(
-                [this, &resolve_preset](const Domain::MatDb::Material& mat)
-                { return MatDbItem{mat, resolve_preset(mat), is_favorite(mat)}; }
+                [this, project_id, material_index](const Domain::MatDb::Material& mat)
+                {
+                    return MatDbItem{
+                        mat,
+                        resolve_presets(project_id, selected_preset(), material_index, mat),
+                        is_favorite(mat)
+                    };
+                }
             ),
         std::back_inserter(items)
     );

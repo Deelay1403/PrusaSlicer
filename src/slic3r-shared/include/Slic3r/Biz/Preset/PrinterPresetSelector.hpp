@@ -29,6 +29,21 @@ public:
         const Domain::Preset::HwPrinterConfig& hw_config
     );
 
+    /// Returns MatDB uuids of the materials loaded in the Connect printer, one per material slot
+    /// of @p hw_config, empty where Connect reports none. Slots are keyed as for
+    /// connect_material_types().
+    static std::vector<std::string> connect_material_uuids(
+        const nlohmann::json& printer_json,
+        const Domain::Preset::HwPrinterConfig& hw_config
+    );
+
+    /// Returns colors ("#RRGGBB") of the materials loaded in the Connect printer, one per material
+    /// slot of @p hw_config, empty where Connect reports none.
+    static std::vector<std::string> connect_material_colors(
+        const nlohmann::json& printer_json,
+        const Domain::Preset::HwPrinterConfig& hw_config
+    );
+
     /// Warns about material slots whose selected material preset doesn't have the type from
     /// @p material_types.
     void warn_material_mismatches(const PreferredMaterialTypes& material_types);

@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <nlohmann/json_fwd.hpp>
 
 namespace Slic3r::Domain {
 class ConfigContainer;
@@ -176,9 +177,18 @@ private:
      * @return False if the user canceled the switch.
      */
     bool can_apply_hw_config(const PhysicalPrinterConfig& printer);
+    /// The printer's data from Connect, nullopt for other printers or if it can't be read.
+    std::optional<nlohmann::json> connect_printer_json(const PhysicalPrinterConfig& printer) const;
     /// Types of the materials loaded in the Connect printer, empty for other printers.
     Preset::PreferredMaterialTypes
     connect_material_types(const PhysicalPrinterConfig& printer) const;
+    /// Selects, in each material slot, the MatDB material that Connect reports as loaded in the
+    /// slot, with its best matching preset and its color. Slots with a material unknown to MatDB
+    /// keep the preset selected by type and take the color Connect reports.
+    void select_connect_materials(
+        const nlohmann::json& printer_json,
+        const Domain::Preset::HwPrinterConfig& hw_config
+    );
     void clear_selection();
     void set_last_used(const std::string& uuid);
 
@@ -221,6 +231,7 @@ private:
     using ProjectContexts = Biz::ProjectScoped<ProjectContext>;
 
     Domain::Workbench& m_workbench;
+    ProjectInteractor& m_project_interactor;
     std::unique_ptr<ProjectContexts> m_project_contexts;
     Platform::IMainThreadDispatcher& m_dispatcher;
     Preset::PresetInteractor& m_preset_interactor;

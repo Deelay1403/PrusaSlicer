@@ -9,6 +9,7 @@
 #include "fmt/format.h"
 
 #include <algorithm>
+#include <cctype>
 
 namespace Slic3r::Biz::Preset {
 
@@ -23,14 +24,19 @@ void PrinterPresetSelector::warn(const std::string& msg)
     });
 }
 
-PreferredMaterialTypes PrinterPresetSelector::connect_material_types(
+namespace {
+
+/// The string at @p pointer in the material Connect reports in each material slot of
+/// @p hw_config, empty where the slot reports none.
+std::vector<std::string> connect_material_values(
     const nlohmann::json& printer_json,
-    const Domain::Preset::HwPrinterConfig& hw_config
+    const Domain::Preset::HwPrinterConfig& hw_config,
+    const nlohmann::json::json_pointer& pointer
 )
 {
-    PreferredMaterialTypes material_types(hw_config.material_slot_count());
+    std::vector<std::string> values(hw_config.material_slot_count());
     if (!printer_json.contains("tools") || !printer_json["tools"].is_object()) {
-        return material_types;
+        return values;
     }
 
     for (const auto& [tool_key, tool_json] : printer_json["tools"].items()) {
@@ -57,14 +63,57 @@ PreferredMaterialTypes PrinterPresetSelector::connect_material_types(
                 const auto& pkg = mpi["package"];
                 if (pkg.contains("material") && pkg["material"].is_object()) {
                     const auto& mat = pkg["material"];
-                    if (mat.contains("type") && mat["type"].is_string()) {
-                        material_types[slot_idx] = mat["type"].get<std::string>();
+                    if (mat.contains(pointer) && mat.at(pointer).is_string()) {
+                        values[slot_idx] = mat.at(pointer).get<std::string>();
                     }
                 }
             }
         }
     }
-    return material_types;
+    return values;
+}
+
+} // namespace
+
+PreferredMaterialTypes PrinterPresetSelector::connect_material_types(
+    const nlohmann::json& printer_json,
+    const Domain::Preset::HwPrinterConfig& hw_config
+)
+{
+    return connect_material_values(printer_json, hw_config, nlohmann::json::json_pointer{"/type"});
+}
+
+std::vector<std::string> PrinterPresetSelector::connect_material_uuids(
+    const nlohmann::json& printer_json,
+    const Domain::Preset::HwPrinterConfig& hw_config
+)
+{
+    return connect_material_values(printer_json, hw_config, nlohmann::json::json_pointer{"/uuid"});
+}
+
+std::vector<std::string> PrinterPresetSelector::connect_material_colors(
+    const nlohmann::json& printer_json,
+    const Domain::Preset::HwPrinterConfig& hw_config
+)
+{
+    std::vector<std::string> colors = connect_material_values(
+        printer_json,
+        hw_config,
+        nlohmann::json::json_pointer{"/primary_color/color_rgba"}
+    );
+    for (std::string& color : colors) {
+        // "#RRGGBBAA" or "#RRGGBB", the slot color has no alpha
+        const bool valid =
+            (color.size() == 7 || color.size() == 9)
+            && color.front() == '#'
+            && std::all_of(
+                color.begin() + 1,
+                color.end(),
+                [](unsigned char c) { return std::isxdigit(c) != 0; }
+            );
+        color = valid ? color.substr(0, 7) : std::string{};
+    }
+    return colors;
 }
 
 void PrinterPresetSelector::warn_material_mismatches(const PreferredMaterialTypes& material_types)

@@ -25,6 +25,7 @@
 #include <chrono>
 #include <thread>
 
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/nowide/filesystem.hpp>
 
@@ -703,6 +704,22 @@ struct ConnectSelectPrinterFixture : public PhysicalPrinterFromProjectFixture,
         return nullptr;
     }
 
+    /// Sets fields of the material Connect reports in the tool @p tool_key of the last printer.
+    void set_connect_material(const std::string& tool_key, const nlohmann::json& material)
+    {
+        printer_list["printers"]
+            .back()["tools"][tool_key]["material_package_instance"]["package"]["material"]
+            .merge_patch(material);
+    }
+
+    std::vector<std::string> stored_colors()
+    {
+        return selected_config_container()
+            .project_settings()
+            .items.opt("extruder_colour")
+            .get<std::vector<std::string>>();
+    }
+
     std::string selected_filament_type(size_t slot)
     {
         const Slic3r::Domain::ConfigValue* value =
@@ -823,6 +840,66 @@ TEST_CASE_METHOD(
     CHECK(warnings.empty());
     CHECK(physical_printers().selected_uuid() == uuid);
     CHECK(selected_filament_type(0) == filament_type);
+}
+
+TEST_CASE_METHOD(
+    ConnectSelectPrinterFixture,
+    "Set as current in Connect selects the MatDB material of the loaded filament",
+    "[ProjectInteractor][PhysicalPrinter]"
+)
+{
+    REQUIRE(project_interactor->matdb_interactor().open_client(
+        (Tests::get_datadir() / "matdb/matdb-mini.zip").string()
+    ));
+    // Prusament PLA Prusa Orange
+    const std::string material_uuid = "261ae7e7-20d9-5969-9ed5-dd82eea29bcf";
+
+    const std::string uuid = "c0ffee00-0000-0000-0000-000000000001";
+    add_connect_printer(uuid, current_hw_config(), {"PLA"});
+    set_connect_material(
+        "0",
+        {{"uuid", material_uuid}, {"primary_color", {{"color_rgba", "#010203ff"}}}}
+    );
+    select_from_connect(uuid, [&] { return physical_printers().selected_uuid() == uuid; });
+
+    CHECK(errors.empty());
+    CHECK(warnings.empty());
+    const Slic3r::Domain::Preset::SelectedPreset& selected =
+        selected_config_container().selected_preset();
+    REQUIRE(selected.materials.size() == 1);
+    CHECK(selected.materials.at(0).short_name() == "Prusament PLA");
+    CHECK(selected.material_matdb_uuid(0) == material_uuid);
+    // The color comes from MatDB, not from Connect
+    REQUIRE(stored_colors().size() == 1);
+    CHECK(boost::algorithm::to_lower_copy(stored_colors().at(0)) == "#ff7041");
+}
+
+TEST_CASE_METHOD(
+    ConnectSelectPrinterFixture,
+    "Set as current in Connect takes the color of a material unknown to MatDB",
+    "[ProjectInteractor][PhysicalPrinter]"
+)
+{
+    REQUIRE(project_interactor->matdb_interactor().open_client(
+        (Tests::get_datadir() / "matdb/matdb-mini.zip").string()
+    ));
+    const std::string filament_type = selected_filament_type(0);
+    REQUIRE(!filament_type.empty());
+
+    const std::string uuid = "c0ffee00-0000-0000-0000-000000000001";
+    add_connect_printer(uuid, current_hw_config(), {filament_type});
+    set_connect_material(
+        "0",
+        {{"uuid", "00000000-0000-0000-0000-00000000beef"},
+         {"primary_color", {{"color_rgba", "#A1B2C3FF"}}}}
+    );
+    select_from_connect(uuid, [&] { return physical_printers().selected_uuid() == uuid; });
+
+    CHECK(errors.empty());
+    CHECK(warnings.empty());
+    CHECK(selected_filament_type(0) == filament_type);
+    CHECK(selected_config_container().selected_preset().material_matdb_uuid(0).empty());
+    CHECK(stored_colors() == std::vector<std::string>{"#A1B2C3"});
 }
 
 TEST_CASE_METHOD(
